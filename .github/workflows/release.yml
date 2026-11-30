@@ -28,7 +28,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check tag matches app version
         id: version
@@ -53,7 +53,7 @@ jobs:
         run: mv build/ZenPDF.dmg "build/ZenPDF-${{ steps.version.outputs.version }}-mac-arm64.dmg"
 
       - name: Generate artifact attestation
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: build/ZenPDF-${{ steps.version.outputs.version }}-mac-arm64.dmg
 
