@@ -7,7 +7,7 @@ import Foundation
 // top-left of the crop box and y pointing down (the pdf.js viewport at scale 1).
 
 enum ToolType: String, CaseIterable, Identifiable {
-    case select, pen, highlighter, text, rect, circle, line, arrow, measure, cite, eraser
+    case select, pan, pen, highlighter, text, rect, circle, line, arrow, measure, cite, eraser
 
     var id: Self { self }
 
@@ -24,6 +24,32 @@ enum ToolType: String, CaseIterable, Identifiable {
         switch self {
         case .circle, .line, .arrow: return .rect
         default: return self
+        }
+    }
+
+    /// Tools that share one color setting (shapes share one; pen, highlighter, text, measure, cite keep their own).
+    var colorKey: ToolType {
+        switch self {
+        case .circle, .line, .arrow: return .rect
+        default: return self
+        }
+    }
+
+    /// Sensible default color per tool (Notability / GoodNotes behavior).
+    var defaultColor: String {
+        switch colorKey {
+        case .highlighter: return "#e9b949"
+        case .rect: return "#b9432f"
+        case .measure: return "#3f6e8c"
+        case .cite: return "#b9432f"
+        default: return "#1f1e1c"
+        }
+    }
+
+    var supportsColor: Bool {
+        switch self {
+        case .select, .pan, .eraser: return false
+        default: return true
         }
     }
 }
@@ -335,23 +361,24 @@ func newAnnotationID(_ prefix: String) -> String {
 
 // MARK: - Tool settings (src/utils/tools.ts)
 
-/// What the thickness slider controls for a tool, and its range.
+/// What the thickness slider and quick size presets control for a tool, and its range.
 struct WidthSpec {
     let min: Double
     let max: Double
     let step: Double
     let defaultValue: Double
+    let presets: [Double]
     let label: String
     let unit: String
 
-    static let stroke = WidthSpec(min: 0.5, max: 20, step: 0.5, defaultValue: 2, label: "Thickness", unit: "pt")
+    static let stroke = WidthSpec(min: 0.5, max: 20, step: 0.5, defaultValue: 2, presets: [1, 2, 4, 8], label: "Thickness", unit: "pt")
 
     static func forTool(_ tool: ToolType) -> WidthSpec? {
         switch tool {
         case .pen, .rect, .circle, .line, .arrow: return .stroke
-        case .highlighter: return WidthSpec(min: 4, max: 48, step: 1, defaultValue: 16, label: "Thickness", unit: "pt")
-        case .text: return WidthSpec(min: 6, max: 72, step: 1, defaultValue: 16, label: "Font size", unit: "pt")
-        case .measure: return WidthSpec(min: 0.5, max: 6, step: 0.5, defaultValue: 1, label: "Thickness", unit: "pt")
+        case .highlighter: return WidthSpec(min: 4, max: 48, step: 1, defaultValue: 16, presets: [8, 16, 26, 36], label: "Thickness", unit: "pt")
+        case .text: return WidthSpec(min: 6, max: 72, step: 1, defaultValue: 16, presets: [12, 16, 22, 32], label: "Font size", unit: "pt")
+        case .measure: return WidthSpec(min: 0.5, max: 6, step: 0.5, defaultValue: 1, presets: [0.5, 1, 2, 4], label: "Thickness", unit: "pt")
         default: return nil
         }
     }
@@ -362,6 +389,14 @@ struct WidthSpec {
             if let spec = forTool(tool) { widths[tool.widthKey] = spec.defaultValue }
         }
         return widths
+    }
+
+    static func defaultColors() -> [ToolType: String] {
+        var colors: [ToolType: String] = [:]
+        for tool in ToolType.allCases where tool.supportsColor {
+            colors[tool.colorKey] = tool.defaultColor
+        }
+        return colors
     }
 }
 
@@ -376,6 +411,26 @@ let presetColors: [(hex: String, name: String)] = [
     ("#8a6fb0", "Wisteria"),
     ("#ffffff", "White"),
 ]
+
+/// Quick-access inline color swatches in the dock (Notability / GoodNotes style).
+func quickColors(for tool: ToolType) -> [(hex: String, name: String)] {
+    switch tool {
+    case .highlighter:
+        return [
+            ("#e9b949", "Highlighter gold"),
+            ("#d97aa6", "Sakura"),
+            ("#5b7f4a", "Moss"),
+            ("#3f6e8c", "Indigo dye"),
+        ]
+    default:
+        return [
+            ("#1f1e1c", "Sumi ink"),
+            ("#b9432f", "Vermilion"),
+            ("#3f6e8c", "Indigo dye"),
+            ("#5b7f4a", "Moss"),
+        ]
+    }
+}
 
 /// Page units are PDF points (1/72 inch).
 func formatMeasurement(_ points: Double, _ unit: MeasureUnit) -> String {

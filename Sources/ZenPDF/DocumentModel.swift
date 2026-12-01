@@ -68,7 +68,11 @@ final class DocumentModel {
             if activeTool != .select && activeTool != .cite { selectedID = nil }
         }
     }
-    var activeColor = "#e9b949"
+    var toolColors = WidthSpec.defaultColors()
+    var activeColor: String {
+        get { toolColors[activeTool.colorKey] ?? activeTool.defaultColor }
+        set { toolColors[activeTool.colorKey] = newValue }
+    }
     var toolWidths = WidthSpec.defaultWidths()
     var penType: PenType = .ballpoint
     var measureUnit: MeasureUnit = .cm
@@ -78,6 +82,38 @@ final class DocumentModel {
     }
     var isCitationPanelOpen: Bool { activeTool == .cite && isPDF }
 
+    var selectedAnnotation: Annotation? {
+        guard let selectedID else { return nil }
+        return annotations.first { $0.id == selectedID }
+    }
+
+    func color(for tool: ToolType) -> String {
+        toolColors[tool.colorKey] ?? tool.defaultColor
+    }
+
+    func width(for tool: ToolType) -> Double {
+        toolWidths[tool.widthKey] ?? WidthSpec.forTool(tool)?.defaultValue ?? 2
+    }
+
+    func updateSelectedStyle(color: String? = nil, width: Double? = nil) {
+        guard var ann = selectedAnnotation else { return }
+        if let color {
+            switch ann.type {
+            case .pen, .highlighter, .text, .cite: ann.color = color
+            case .rect, .circle, .line, .arrow, .measure: ann.strokeColor = color
+            }
+        }
+        if let width {
+            switch ann.type {
+            case .pen, .highlighter: ann.width = width
+            case .text: ann.fontSize = width
+            case .rect, .circle, .line, .arrow, .measure: ann.strokeWidth = width
+            case .cite: break
+            }
+        }
+        update(ann)
+    }
+
     // View
     var zoom = 1.0
     var currentPage = 1
@@ -86,6 +122,18 @@ final class DocumentModel {
     var isSidebarVisible = true
     /// Filled in by the viewer, for Fit Width and Fit Page.
     var viewportSize: CGSize = .zero
+    var toastMessage: String?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            self?.toastMessage = nil
+        }
+    }
 
     // Folder workspace
     private(set) var folderURL: URL?
@@ -369,6 +417,7 @@ final class DocumentModel {
                 try textContent.write(to: url, atomically: true, encoding: .utf8)
             }
             isDirty = false
+            showToast("Saved")
             return true
         } catch {
             showError("Couldn't save \(url.lastPathComponent)", error)
@@ -410,6 +459,7 @@ final class DocumentModel {
         do {
             try out.write(to: url, options: .atomic)
             refreshFolder()
+            showToast("Exported flattened PDF")
         } catch {
             showError("Couldn't export the flattened PDF", error)
         }
@@ -427,6 +477,7 @@ final class DocumentModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try png.write(to: url, options: .atomic)
+            showToast("Exported page PNG")
         } catch {
             showError("Couldn't save the image", error)
         }
@@ -442,6 +493,7 @@ final class DocumentModel {
     func zoomOut() { setZoom(zoom / 1.15) }
 
     private static let pagePadding = 32.0
+    private static let topPadding = 72.0
 
     func fitWidth() {
         guard let pdf, viewportSize.width > 0 else { return }
@@ -453,7 +505,7 @@ final class DocumentModel {
         guard let pdf, viewportSize.width > 0, let page = pdf.page(at: currentPage - 1) else { return }
         let mapper = PageMapper(page: page)
         setZoom(min((viewportSize.width - Self.pagePadding * 2) / mapper.viewWidth,
-                    (viewportSize.height - Self.pagePadding * 2) / mapper.viewHeight))
+                    (viewportSize.height - Self.topPadding - Self.pagePadding) / mapper.viewHeight))
     }
 
     // MARK: - Thumbnails

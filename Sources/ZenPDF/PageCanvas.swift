@@ -12,6 +12,7 @@ private let holdTolerance = 4.0
 private let handleSize = 8.0
 private let pageGap: CGFloat = 16
 private let pagePadding: CGFloat = 32
+private let topPadding: CGFloat = 72
 /// The largest page bitmap, in pixels per side. Higher zoom levels scale it up.
 private let maxBitmapSide: CGFloat = 4096
 
@@ -96,12 +97,12 @@ final class ViewerScrollView: NSScrollView {
     }
 }
 
-/// Keeps the pages centered when they're narrower than the window.
+/// Ensures horizontal scroll origin stays clamped to [0, maxScrollX] so AppKit layout/idle passes never jump sideways.
 final class CenteringClipView: NSClipView {
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
         var rect = super.constrainBoundsRect(proposedBounds)
-        if let documentView, documentView.frame.width < rect.width {
-            rect.origin.x = (documentView.frame.width - rect.width) / 2
+        if let documentView, documentView.frame.width <= rect.width + 0.5 {
+            rect.origin.x = 0
         }
         return rect
     }
@@ -117,9 +118,22 @@ final class PagesView: NSView {
     private var pageViews: [PageView] = []
     /// Where a zoom gesture happened, so that point stays put.
     private var pendingAnchor: NSPoint?
+    private var lastLayoutBoundsSize: CGSize = .zero
+    private var lastLayoutZoom: CGFloat = 0
+    private var layoutDirty = true
+    private var isApplyingZoom = false
+    private var isSpacePressed = false
+    private var panStartWindowPoint: NSPoint?
+    private var panStartOrigin: NSPoint = .zero
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override func resignFirstResponder() -> Bool {
+        isSpacePressed = false
+        panStartWindowPoint = nil
+        return super.resignFirstResponder()
+    }
 
     // MARK: Loading and layout
 
@@ -128,6 +142,7 @@ final class PagesView: NSView {
         self.document = document
         self.documentID = documentID
         self.zoom = CGFloat(zoom)
+        self.layoutDirty = true
         pageViews.forEach { $0.removeFromSuperview() }
         pageViews = []
         if let document {
@@ -139,27 +154,69 @@ final class PagesView: NSView {
             }
         }
         relayout()
-        enclosingScrollView?.contentView.scroll(to: .zero)
-        enclosingScrollView?.reflectScrolledClipView(enclosingScrollView!.contentView)
+        if let clip = enclosingScrollView?.contentView {
+            clip.scroll(to: .zero)
+            enclosingScrollView?.reflectScrolledClipView(clip)
+        }
         visibleAreaChanged()
         window?.makeFirstResponder(self)
     }
 
+    private func clampedScrollPoint(_ point: NSPoint, clip: NSClipView) -> NSPoint {
+        let maxX = max(0, frame.width - clip.bounds.width)
+        let maxY = max(0, frame.height - clip.bounds.height)
+        return NSPoint(x: min(max(0, point.x), maxX), y: min(max(0, point.y), maxY))
+    }
+
     func relayout() {
         guard let clip = enclosingScrollView?.contentView else { return }
+        let clipSize = clip.bounds.size
+        // Ignore transient zero-sized bounds during window minimize or display sleep so scroll & bitmaps stay intact.
+        guard clipSize.width > 1, clipSize.height > 1 else { return }
+        guard layoutDirty || clipSize != lastLayoutBoundsSize || abs(zoom - lastLayoutZoom) > 0.0001 else { return }
+
+        let prevWidth = frame.width
+        let prevVisible = clip.documentVisibleRect
+        let prevCenterRatioX = prevWidth > 0 ? prevVisible.midX / prevWidth : 0.5
+        let wasHorizontallyScrollable = prevWidth > lastLayoutBoundsSize.width + 0.5
+
+        layoutDirty = false
+        lastLayoutBoundsSize = clipSize
+        lastLayoutZoom = zoom
+
         let widest = pageViews.map { $0.pageSize.width * zoom }.max() ?? 0
-        let width = max(widest + pagePadding * 2, 1)
-        var y = pagePadding
+        // Span at least the viewport width so pages center via their own x-frame and clip.bounds.origin.x stays >= 0.
+        let width = max(widest + pagePadding * 2, clipSize.width).rounded()
+        var y = topPadding
         for view in pageViews {
             let size = NSSize(width: (view.pageSize.width * zoom).rounded(), height: (view.pageSize.height * zoom).rounded())
             view.frame = NSRect(x: ((width - size.width) / 2).rounded(), y: y, width: size.width, height: size.height)
             y += size.height + pageGap
         }
-        let height = pageViews.isEmpty ? clip.bounds.height : y - pageGap + pagePadding
-        setFrameSize(NSSize(width: width, height: max(height, 1)))
-        if let model, model.viewportSize != clip.bounds.size {
-            let size = clip.bounds.size
-            Task { @MainActor in model.viewportSize = size }
+        let height = pageViews.isEmpty ? clipSize.height : y - pageGap + pagePadding
+        let newSize = NSSize(width: width, height: max(height, clipSize.height))
+        if frame.size != newSize {
+            setFrameSize(newSize)
+        }
+
+        if !isApplyingZoom {
+            if width <= clipSize.width + 0.5 {
+                if abs(clip.bounds.origin.x) > 0.5 {
+                    clip.scroll(to: NSPoint(x: 0, y: prevVisible.minY))
+                    enclosingScrollView?.reflectScrolledClipView(clip)
+                }
+            } else if wasHorizontallyScrollable {
+                let targetX = prevCenterRatioX * width - clipSize.width / 2
+                let clamped = clampedScrollPoint(NSPoint(x: targetX, y: prevVisible.minY), clip: clip)
+                if abs(clamped.x - clip.bounds.origin.x) > 0.5 {
+                    clip.scroll(to: clamped)
+                    enclosingScrollView?.reflectScrolledClipView(clip)
+                }
+            }
+        }
+
+        if let model, model.viewportSize != clipSize {
+            Task { @MainActor in model.viewportSize = clipSize }
         }
         editorView?.reposition(zoom: zoom)
         visibleAreaChanged()
@@ -187,11 +244,14 @@ final class PagesView: NSView {
         let fraction = view.map { NSPoint(x: ($0.frame.width > 0 ? (anchor.x - $0.frame.minX) / $0.frame.width : 0),
                                           y: ($0.frame.height > 0 ? (anchor.y - $0.frame.minY) / $0.frame.height : 0)) }
         zoom = CGFloat(newZoom)
+        layoutDirty = true
+        isApplyingZoom = true
         relayout()
+        isApplyingZoom = false
         pageViews.forEach { $0.zoomChanged() }
         if let view, let fraction {
             let point = NSPoint(x: view.frame.minX + fraction.x * view.frame.width, y: view.frame.minY + fraction.y * view.frame.height)
-            clip.scroll(to: NSPoint(x: point.x - offset.x, y: point.y - offset.y))
+            clip.scroll(to: clampedScrollPoint(NSPoint(x: point.x - offset.x, y: point.y - offset.y), clip: clip))
             enclosingScrollView?.reflectScrolledClipView(clip)
         }
         visibleAreaChanged()
@@ -209,7 +269,8 @@ final class PagesView: NSView {
         let visible = clip.documentVisibleRect
         // Only scroll if the page isn't mostly in view already.
         if visible.intersection(view.frame).height >= min(view.frame.height, visible.height) * 0.6 { return }
-        clip.scroll(to: NSPoint(x: visible.minX, y: max(0, view.frame.minY - pageGap)))
+        let targetY = number == 1 ? 0 : max(0, view.frame.minY - topPadding)
+        clip.scroll(to: clampedScrollPoint(NSPoint(x: visible.minX, y: targetY), clip: clip))
         scrollView.reflectScrolledClipView(clip)
     }
 
@@ -217,6 +278,7 @@ final class PagesView: NSView {
     func visibleAreaChanged() {
         guard let clip = enclosingScrollView?.contentView else { return }
         let visible = clip.documentVisibleRect
+        guard !visible.isEmpty, clip.bounds.width > 1, clip.bounds.height > 1 else { return }
         let nearby = visible.insetBy(dx: 0, dy: -visible.height)
         let scale = window?.backingScaleFactor ?? 2
         var best: (number: Int, overlap: CGFloat)?
@@ -371,6 +433,34 @@ final class PagesView: NSView {
         }
     }
 
+    private func beginPan(with event: NSEvent) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        panStartWindowPoint = event.locationInWindow
+        panStartOrigin = clip.documentVisibleRect.origin
+        NSCursor.closedHand.set()
+    }
+
+    private func continuePan(with event: NSEvent) -> Bool {
+        guard let start = panStartWindowPoint, let scrollView = enclosingScrollView else { return false }
+        let clip = scrollView.contentView
+        let cur = event.locationInWindow
+        let dx = cur.x - start.x
+        let dy = cur.y - start.y
+        // Dragging right moves content right (scroll origin decreases); dragging up (NSWindow y+) moves content up (flipped y+ increases).
+        let target = clampedScrollPoint(NSPoint(x: panStartOrigin.x - dx, y: panStartOrigin.y + dy), clip: clip)
+        clip.scroll(to: target)
+        scrollView.reflectScrolledClipView(clip)
+        NSCursor.closedHand.set()
+        return true
+    }
+
+    private func endPan() -> Bool {
+        guard panStartWindowPoint != nil else { return false }
+        panStartWindowPoint = nil
+        if isSpacePressed || model?.activeTool == .pan { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
+        return true
+    }
+
     func mouseDown(page: Int, point: PagePoint, event: NSEvent) {
         guard let model else { return }
         window?.makeFirstResponder(self)
@@ -378,6 +468,11 @@ final class PagesView: NSView {
         if editor != nil {
             // The first click outside an open text editor just commits it.
             commitText()
+            return
+        }
+
+        if model.activeTool == .pan || isSpacePressed {
+            beginPan(with: event)
             return
         }
 
@@ -442,12 +537,13 @@ final class PagesView: NSView {
         case .rect, .circle, .line, .arrow, .measure:
             gesture = Gesture(kind: .shape, page: page, start: point, holdAnchor: point, last: point)
             draft = nil
-        case .text:
+        case .text, .pan:
             break
         }
     }
 
     func mouseDragged(page: Int, point: PagePoint, event: NSEvent) {
+        if continuePan(with: event) { return }
         guard var g = gesture else { return }
         let shift = event.modifierFlags.contains(.shift)
         switch g.kind {
@@ -485,17 +581,28 @@ final class PagesView: NSView {
         pageView(g.page)?.needsDisplay = true
     }
 
-    // A click between pages commits an open text editor or clears the selection.
+    // A click between pages commits an open text editor, pans, or clears the selection.
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         if editor != nil {
             commitText()
+        } else if model?.activeTool == .pan || isSpacePressed {
+            beginPan(with: event)
         } else if model?.activeTool == .select || model?.activeTool == .cite {
             model?.selectedID = nil
         }
     }
 
+    override func mouseDragged(with event: NSEvent) {
+        if !continuePan(with: event) { super.mouseDragged(with: event) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if !endPan() { super.mouseUp(with: event) }
+    }
+
     func mouseUp(page: Int, point: PagePoint, event: NSEvent) {
+        if endPan() { return }
         finishGesture(cancelled: false)
     }
 
@@ -531,6 +638,8 @@ final class PagesView: NSView {
     }
 
     func cancelGesture() {
+        panStartWindowPoint = nil
+        isSpacePressed = false
         if gesture != nil { finishGesture(cancelled: true) }
         editorView?.removeFromSuperview()
         editorView = nil
@@ -572,7 +681,8 @@ final class PagesView: NSView {
 
     func cursor(page: Int, point: PagePoint) -> NSCursor {
         guard let model else { return .arrow }
-        if gesture?.kind == .move { return .closedHand }
+        if panStartWindowPoint != nil || gesture?.kind == .move { return .closedHand }
+        if isSpacePressed || model.activeTool == .pan { return .openHand }
         switch model.activeTool {
         case .select:
             if handleAt(page, point) != nil { return .crosshair }
@@ -603,6 +713,12 @@ final class PagesView: NSView {
         guard let model else { return super.keyDown(with: event) }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         switch event.keyCode {
+        case 49: // Spacebar temporary pan
+            if !event.isARepeat && !isSpacePressed {
+                isSpacePressed = true
+                NSCursor.openHand.set()
+            }
+            return
         case 51, 117: // Delete, Forward Delete
             if model.selectedID != nil { model.deleteSelection() } else { super.keyDown(with: event) }
             return
@@ -618,6 +734,15 @@ final class PagesView: NSView {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49 {
+            isSpacePressed = false
+            if panStartWindowPoint == nil { NSCursor.arrow.set() }
+            return
+        }
+        super.keyUp(with: event)
     }
 
     // MARK: - Text editing
@@ -708,9 +833,11 @@ final class PageView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.12
-        layer?.shadowRadius = 6
-        layer?.shadowOffset = CGSize(width: 0, height: -2)
+        layer?.shadowOpacity = 0.14
+        layer?.shadowRadius = 12
+        layer?.shadowOffset = CGSize(width: 0, height: -4)
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.black.withAlphaComponent(0.07).cgColor
         layer?.masksToBounds = false
         layerContentsRedrawPolicy = .onSetNeedsDisplay
     }

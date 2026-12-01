@@ -133,31 +133,47 @@ struct ZenLogo: View {
 
 // MARK: - Buttons
 
-/// Quiet icon buttons, as in the Windows tool dock: ink-2, ink on hover, a raised fill when active.
+/// Quiet icon buttons, as in the Windows tool dock: ink-2, ink on hover, a raised fill with subtle border when active.
 struct ZenIconButtonStyle: ButtonStyle {
     var active = false
+    var toneAccent = false
     var width: CGFloat = 30
 
     func makeBody(configuration: Configuration) -> some View {
-        ZenIconButton(configuration: configuration, active: active, width: width)
+        ZenIconButton(configuration: configuration, active: active, toneAccent: toneAccent, width: width)
     }
 
     private struct ZenIconButton: View {
         let configuration: ButtonStyleConfiguration
         let active: Bool
+        let toneAccent: Bool
         let width: CGFloat
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
 
         var body: some View {
+            let fg: Color = active && toneAccent ? .zenAccent : (active || (isHovered && isEnabled) ? .zenInk : .zenInk2)
+            let bg: Color = active && toneAccent
+                ? .zenAccent.opacity(0.12)
+                : (active || (isHovered && isEnabled) || configuration.isPressed ? .zenRaised : .clear)
+            let stroke: Color = active
+                ? (toneAccent ? .zenAccent.opacity(0.3) : .zenLine)
+                : .clear
+
             configuration.label
                 .font(.system(size: 13))
-                .foregroundStyle(active || (isHovered && isEnabled) ? Color.zenInk : Color.zenInk2)
+                .foregroundStyle(fg)
                 .frame(minWidth: width, minHeight: 28)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(active || (isHovered && isEnabled) || configuration.isPressed ? Color.zenRaised : .clear))
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(bg)
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(stroke, lineWidth: 1))
+                )
+                .scaleEffect(configuration.isPressed && isEnabled ? 0.96 : 1)
                 .contentShape(Rectangle())
                 .opacity(isEnabled ? 1 : 0.35)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
                 .onHover { isHovered = $0 }
         }
     }

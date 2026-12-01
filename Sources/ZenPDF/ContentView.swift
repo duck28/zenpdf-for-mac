@@ -34,20 +34,70 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if model.isPDF {
-            ZStack(alignment: .top) {
-                PDFCanvas(model: model)
-                    .ignoresSafeArea(edges: .bottom)
-                ToolDock(model: model)
-                    .padding(.top, 10)
-                    .padding(.horizontal, 12)
+        ZStack(alignment: .bottomTrailing) {
+            if model.isPDF {
+                ZStack(alignment: .top) {
+                    PDFCanvas(model: model)
+                        .ignoresSafeArea(edges: .bottom)
+                    ToolDock(model: model)
+                        .padding(.top, 10)
+                        .padding(.horizontal, 12)
+                    if model.pageCount > 0 {
+                        VStack {
+                            Spacer()
+                            pageHUD
+                                .padding(.bottom, 14)
+                        }
+                        .allowsHitTesting(true)
+                    }
+                }
+                .background(Color.zenViewer)
+            } else if model.textContent != nil {
+                TextDocumentView(model: model)
+            } else {
+                WelcomeView(model: model)
             }
-            .background(Color.zenViewer)
-        } else if model.textContent != nil {
-            TextDocumentView(model: model)
-        } else {
-            WelcomeView(model: model)
+
+            if let toast = model.toastMessage {
+                Text(toast)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.zenOnInk)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.zenInk))
+                    .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 16)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
         }
+        .animation(.easeOut(duration: 0.18), value: model.toastMessage)
+    }
+
+    private var pageHUD: some View {
+        HStack(spacing: 2) {
+            Button { model.jumpRequest = max(1, model.currentPage - 1) } label: {
+                Image(systemName: "chevron.left").font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(ZenIconButtonStyle(width: 24))
+            .disabled(model.currentPage <= 1)
+            .help("Previous page")
+
+            Text("\(model.currentPage) / \(model.pageCount)")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color.zenInk2)
+                .padding(.horizontal, 6)
+
+            Button { model.jumpRequest = min(model.pageCount, model.currentPage + 1) } label: {
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(ZenIconButtonStyle(width: 24))
+            .disabled(model.currentPage >= model.pageCount)
+            .help("Next page")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .solidGlassSurface(in: Capsule())
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -59,10 +109,19 @@ struct ContentView: View {
                 HStack(spacing: 0) {
                     Button { model.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
                         .help("Zoom out (⌘−)")
-                    Button { model.setZoom(1) } label: {
+                    Menu {
+                        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { preset in
+                            Button("\(Int((preset * 100).rounded()))%") { model.setZoom(preset) }
+                        }
+                        if model.isPDF {
+                            Divider()
+                            Button("Fit Width") { model.fitWidth() }
+                            Button("Fit Page") { model.fitPage() }
+                        }
+                    } label: {
                         Text("\(Int((model.zoom * 100).rounded()))%").monospacedDigit().frame(minWidth: 44)
                     }
-                    .help("Actual size (⌘0)")
+                    .help("Zoom presets (⌘0 for 100%)")
                     Button { model.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
                         .help("Zoom in (⌘+, or ⌘ and scroll)")
                 }

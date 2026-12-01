@@ -99,8 +99,8 @@ struct ZenCommands: Commands {
     }
 
     private static let tools: [(tool: ToolType, title: String)] = [
-        (.select, "Select (V)"), (.highlighter, "Highlighter (H)"), (.pen, "Pen (P)"), (.text, "Text (T)"),
-        (.rect, "Rectangle (R)"), (.circle, "Ellipse (O)"), (.line, "Line (L)"), (.arrow, "Arrow (A)"),
-        (.measure, "Ruler (M)"), (.cite, "Citation (C)"), (.eraser, "Eraser (E)"),
+        (.select, "Select (V)"), (.pan, "Hand / Pan"), (.highlighter, "Highlighter (H)"), (.pen, "Pen (P)"),
+        (.text, "Text (T)"), (.rect, "Rectangle (R)"), (.circle, "Ellipse (O)"), (.line, "Line (L)"),
+        (.arrow, "Arrow (A)"), (.measure, "Ruler (M)"), (.cite, "Citation (C)"), (.eraser, "Eraser (E)"),
     ]
 }
